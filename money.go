@@ -2,28 +2,16 @@ package decimal
 
 import "fmt"
 
-// minorDigits gives the number of minor-unit (fractional) digits defined by
-// ISO 4217 for common currencies. Currencies not listed default to 2, the
-// most common case; callers with exotic currency needs should rescale
-// explicitly rather than rely on this table.
-var minorDigits = map[string]int32{
-	"JPY": 0, "KRW": 0, "VND": 0, "CLP": 0, "ISK": 0,
-	"BHD": 3, "KWD": 3, "OMR": 3, "TND": 3, "JOD": 3,
-}
-
-// MinorDigitsFor returns the number of minor-unit digits for an ISO 4217
-// currency code (e.g. 2 for "USD", 0 for "JPY", 3 for "BHD").
+// MinorDigitsFor returns the ISO 4217 number of minor-unit digits for a
+// currency code (e.g. 2 for "USD", 0 for "JPY" and "XAF", 3 for "BHD",
+// 4 for "CLF"). NewMoney, ParseMoney and AllocateEven use it.
 //
-// It knows only a short list of common exceptions and returns 2 for every
-// other code, including codes that do not exist (a typo such as "USDD") and
-// some real currencies whose ISO 4217 minor unit is not 2 (for example
-// "XAF" and "PYG" have 0, "IQD" has 3). NewMoney, ParseMoney and
-// AllocateEven use it, and keep this behavior for compatibility.
-//
-// Use LookupMinorDigits to get the full ISO 4217 value and to detect unknown
-// codes.
+// For a code that is not an active ISO 4217 currency with a minor unit —
+// a mistyped code such as "USDD", a lower-case code, or a code with no minor
+// unit such as "XAU" — it returns 2. Use LookupMinorDigits to detect those
+// codes instead of falling back to 2.
 func MinorDigitsFor(currency string) int32 {
-	if d, ok := minorDigits[currency]; ok {
+	if d, ok := LookupMinorDigits(currency); ok {
 		return d
 	}
 	return 2
@@ -34,8 +22,8 @@ func MinorDigitsFor(currency string) int32 {
 // unit. Codes are matched exactly and must be upper case ("usd" is not
 // recognized).
 //
-// Unlike MinorDigitsFor, it never guesses: an unknown or mistyped code is
-// reported instead of silently treated as having 2 digits.
+// Unlike MinorDigitsFor, it never falls back to 2: an unknown or mistyped
+// code is reported instead.
 //
 //	digits, ok := decimal.LookupMinorDigits("USD") // 2, true
 //	digits, ok = decimal.LookupMinorDigits("XAF")  // 0, true
