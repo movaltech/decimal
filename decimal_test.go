@@ -584,7 +584,8 @@ func TestContextRoundNegativeIntegerOverflowsPrecision(t *testing.T) {
 }
 
 func TestQuoContextDivisionByZero(t *testing.T) {
-	_, err := MustParse("1").QuoContext(Zero(), DefaultContext)
+	ctx := Context{Precision: DefaultPrecision, Rounding: RoundHalfEven}
+	_, err := MustParse("1").QuoContext(Zero(), ctx)
 	if err != ErrDivisionByZero {
 		t.Fatalf("got %v, want ErrDivisionByZero", err)
 	}
@@ -596,8 +597,32 @@ func TestQuoContextZeroPrecisionUsesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int32(DefaultContext.Precision); got.Scale() != want {
-		t.Fatalf("got scale %d, want %d (DefaultContext precision applied)", got.Scale(), want)
+	if want := int32(DefaultPrecision); got.Scale() != want {
+		t.Fatalf("got scale %d, want %d (DefaultPrecision applied)", got.Scale(), want)
+	}
+}
+
+func TestDefaultContextMatchesDefaultPrecision(t *testing.T) {
+	want := Context{Precision: DefaultPrecision, Rounding: RoundHalfEven}
+	if DefaultContext != want {
+		t.Fatalf("DefaultContext = %+v, want %+v", DefaultContext, want)
+	}
+}
+
+// QuoContext must not depend on the mutable DefaultContext variable: a
+// package that assigns to it must not change how any other package divides.
+// Not parallel: it temporarily mutates a package-level variable.
+func TestQuoContextIgnoresMutatedDefaultContext(t *testing.T) {
+	saved := DefaultContext
+	t.Cleanup(func() { DefaultContext = saved })
+	DefaultContext = Context{Precision: 2, Rounding: RoundUp}
+
+	got, err := MustParse("1").QuoContext(MustParse("3"), Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int32(DefaultPrecision); got.Scale() != want {
+		t.Fatalf("got scale %d, want %d: QuoContext read the mutated DefaultContext", got.Scale(), want)
 	}
 }
 

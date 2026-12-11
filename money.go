@@ -11,14 +11,38 @@ var minorDigits = map[string]int32{
 	"BHD": 3, "KWD": 3, "OMR": 3, "TND": 3, "JOD": 3,
 }
 
-// MinorDigitsFor returns the standard number of minor-unit digits for an
-// ISO 4217 currency code (e.g. 2 for "USD", 0 for "JPY", 3 for "BHD").
-// Unrecognized codes return 2.
+// MinorDigitsFor returns the number of minor-unit digits for an ISO 4217
+// currency code (e.g. 2 for "USD", 0 for "JPY", 3 for "BHD").
+//
+// It knows only a short list of common exceptions and returns 2 for every
+// other code, including codes that do not exist (a typo such as "USDD") and
+// some real currencies whose ISO 4217 minor unit is not 2 (for example
+// "XAF" and "PYG" have 0, "IQD" has 3). NewMoney, ParseMoney and
+// AllocateEven use it, and keep this behavior for compatibility.
+//
+// Use LookupMinorDigits to get the full ISO 4217 value and to detect unknown
+// codes.
 func MinorDigitsFor(currency string) int32 {
 	if d, ok := minorDigits[currency]; ok {
 		return d
 	}
 	return 2
+}
+
+// LookupMinorDigits returns the ISO 4217 number of minor-unit digits for
+// currency, and false if currency is not an active ISO 4217 code with a minor
+// unit. Codes are matched exactly and must be upper case ("usd" is not
+// recognized).
+//
+// Unlike MinorDigitsFor, it never guesses: an unknown or mistyped code is
+// reported instead of silently treated as having 2 digits.
+//
+//	digits, ok := decimal.LookupMinorDigits("USD") // 2, true
+//	digits, ok = decimal.LookupMinorDigits("XAF")  // 0, true
+//	digits, ok = decimal.LookupMinorDigits("USDD") // 0, false
+func LookupMinorDigits(currency string) (int32, bool) {
+	d, ok := iso4217MinorDigits[currency]
+	return d, ok
 }
 
 // Money pairs a Decimal amount with an ISO 4217 currency code, so that

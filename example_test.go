@@ -39,3 +39,14 @@ func ExampleMoney_Mul() {
 	fmt.Println(lineTotal)
 	// Output: 59.97 USD
 }
+
+func ExampleLookupMinorDigits() {
+	for _, code := range []string{"USD", "XAF", "USDD"} {
+		digits, ok := decimal.LookupMinorDigits(code)
+		fmt.Println(code, digits, ok)
+	}
+	// Output:
+	// USD 2 true
+	// XAF 0 true
+	// USDD 0 false
+}
