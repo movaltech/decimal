@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-11
+
+### Added
+- `LookupMinorDigits(currency string) (int32, bool)` returns the ISO 4217
+  number of minor-unit digits for every active currency code, and `false`
+  for unknown or mistyped codes instead of guessing. Its table is generated
+  from the official ISO 4217 list (published 2026-09-17).
+- `DefaultPrecision`, a constant (28) for the precision `QuoContext` applies
+  when it is given a `Context` whose `Precision` is 0.
+
+### Changed
+- `QuoContext` no longer reads the `DefaultContext` variable when
+  `Precision` is 0; it uses the `DefaultPrecision` constant. Only code that
+  assigned a new value to `DefaultContext` sees a difference: that assignment
+  no longer changes how other packages divide.
+- `go.mod` now declares `go 1.26` instead of `go 1.26.5`, so consumers are
+  no longer forced onto a specific patch release. Tested with Go 1.26.0.
+
+### Deprecated
+- `DefaultContext`. It is a mutable package-level variable; use
+  `Context{Precision: DefaultPrecision, Rounding: RoundHalfEven}` instead.
+
+### Documentation
+- `MinorDigitsFor` now documents that it returns 2 for any code outside its
+  short list of exceptions, including mistyped codes and some real
+  currencies whose ISO 4217 minor unit differs (for example `XAF`, `PYG`,
+  `IQD`). Its behavior is unchanged.
+
 ## [1.0.1] - 2026-11-19
 
 ### Fixed
@@ -122,6 +150,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Full unit test suite, a property-based test checked against
   `math/big.Rat`, and fuzz targets for `Parse` and `Rescale`.
 
+[1.1.0]: https://github.com/movaltech/decimal/compare/v1.0.1...v1.1.0
+[1.0.1]: https://github.com/movaltech/decimal/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/movaltech/decimal/compare/v0.1.3...v1.0.0
+[0.1.3]: https://github.com/movaltech/decimal/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/movaltech/decimal/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/movaltech/decimal/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/movaltech/decimal/releases/tag/v0.1.0

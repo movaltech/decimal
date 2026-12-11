@@ -46,6 +46,8 @@ through `float64`.
   line-item quantity), `Neg` and `IsZero` round out the set, and
   `AllocateEven` splits a total into shares that always sum back to the
   original, distributing the leftover minor unit instead of dropping it.
+  `LookupMinorDigits` gives the exact ISO 4217 minor unit of every active
+  currency and reports unknown codes instead of guessing.
 - **Exact exponentiation.** `Pow` raises a `Decimal` to a non-negative
   integer power by exponentiating the coefficient and scaling the exponent —
   never rounding — which is what makes `(1 + rate).Pow(periods)` a safe way
@@ -155,7 +157,7 @@ one := decimal.NewFromInt64(1)
 three := decimal.NewFromInt64(3)
 
 one.QuoScale(three, 2, decimal.RoundHalfUp)   // "0.33"
-one.QuoContext(three, decimal.DefaultContext) // 28 significant digits
+one.QuoContext(three, decimal.Context{Precision: 28, Rounding: decimal.RoundHalfEven}) // 28 significant digits
 one.QuoExact(three)                           // error: ErrInexact (1/3 never terminates)
 ```
 
@@ -197,6 +199,17 @@ shares, _ := usd.AllocateEven(3) // 33.34 / 33.33 / 33.33 — sums back to exact
 `AllocateEven` distributes the leftover minor unit instead of rounding each
 share independently, which is the classic bug that leaves split totals not
 summing back to the original amount.
+
+`Money` takes the number of decimal places for a currency from
+`MinorDigitsFor`, which knows a short list of exceptions and returns 2 for
+everything else, including mistyped codes. To validate a currency code, or
+to get the exact ISO 4217 value for any active currency, use
+`LookupMinorDigits`:
+
+```go
+digits, ok := decimal.LookupMinorDigits("XAF") // 0, true
+digits, ok = decimal.LookupMinorDigits("USDD") // 0, false: not a currency
+```
 
 `Money` also carries `Mul`, `Cmp`, `Neg`, and `IsZero`, so a line item never
 has to be unwrapped into a bare `Decimal` just to be scaled or compared:
