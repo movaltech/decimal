@@ -201,10 +201,10 @@ share independently, which is the classic bug that leaves split totals not
 summing back to the original amount.
 
 `Money` takes the number of decimal places for a currency from
-`MinorDigitsFor`, which knows a short list of exceptions and returns 2 for
-everything else, including mistyped codes. To validate a currency code, or
-to get the exact ISO 4217 value for any active currency, use
-`LookupMinorDigits`:
+`MinorDigitsFor`, which follows the official ISO 4217 list for every active
+currency (2 for `USD`, 0 for `JPY` and `XAF`, 3 for `BHD`, 4 for `CLF`). For
+a code that is not an active currency, such as a typo, it falls back to 2.
+To reject those codes instead, check them with `LookupMinorDigits` first:
 
 ```go
 digits, ok := decimal.LookupMinorDigits("XAF") // 0, true

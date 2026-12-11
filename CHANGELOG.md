@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-11
+
+### Fixed
+- `MinorDigitsFor` now returns the ISO 4217 number of minor-unit digits for
+  every active currency. Before, it knew only ten exceptions and returned 2
+  for these 16 currencies:
+  - 0 digits: `BIF`, `DJF`, `GNF`, `KMF`, `PYG`, `RWF`, `UGX`, `UYI`, `VUV`,
+    `XAF`, `XOF`, `XPF`
+  - 3 digits: `IQD`, `LYD`
+  - 4 digits: `CLF`, `UYW`
+
+  **Check your amounts if you use any of these currencies.** `NewMoney`,
+  `ParseMoney` and `AllocateEven` now round to the correct number of
+  decimal places: `ParseMoney("1500.50", "XAF", RoundHalfEven)` was
+  `1500.50 XAF` and is now `1500 XAF`; `ParseMoney("10.5", "IQD", ...)` was
+  `10.50 IQD` and is now `10.500 IQD`. Results for every other currency are
+  unchanged.
+
+### Unchanged
+- Codes that are not active ISO 4217 currencies with a minor unit (typos,
+  lower-case codes, `XAU`, `XXX`) still fall back to 2 digits. Use
+  `LookupMinorDigits` to reject them.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added
@@ -150,6 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Full unit test suite, a property-based test checked against
   `math/big.Rat`, and fuzz targets for `Parse` and `Rescale`.
 
+[1.2.0]: https://github.com/movaltech/decimal/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/movaltech/decimal/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/movaltech/decimal/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/movaltech/decimal/compare/v0.1.3...v1.0.0
