@@ -10,6 +10,8 @@ import "math/big"
 //
 //	decimal.NewFromMinorUnits(1050, 2) // 10.50 USD
 //	decimal.NewFromMinorUnits(500, 0)  // 500 JPY (no minor unit)
+//
+// minorDigits follows the same rules as the scale in New.
 func NewFromMinorUnits(minorUnits int64, minorDigits int32) Decimal {
 	return New(minorUnits, minorDigits)
 }

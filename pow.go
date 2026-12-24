@@ -40,5 +40,5 @@ func (d Decimal) Pow(n uint) (Decimal, error) {
 	}
 
 	result := new(big.Int).Exp(coeff, new(big.Int).SetUint64(uint64(n)), nil)
-	return Decimal{coeff: result, scale: int32(scale)}, nil
+	return fromBig(result, int32(scale)), nil
 }

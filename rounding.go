@@ -47,6 +47,10 @@ const (
 	RoundUnnecessary
 )
 
+// Valid reports whether m is one of the named rounding modes. Operations given
+// any other value fail with ErrInvalidRoundingMode.
+func (m RoundingMode) Valid() bool { return m <= RoundUnnecessary }
+
 func (m RoundingMode) String() string {
 	switch m {
 	case RoundHalfEven:
@@ -74,7 +78,7 @@ func (m RoundingMode) String() string {
 // by one, given the non-negative remainder r of dividing by the positive
 // divisor div, the sign of the true (untruncated) result, and the rounding
 // mode. q, r and div must all be non-negative; sign of the result is passed
-// separately in neg.
+// separately in neg. mode must be valid; callers check it.
 //
 // It returns the (possibly incremented) quotient, or ErrRoundingNecessary if
 // mode is RoundUnnecessary and r != 0.
@@ -83,53 +87,36 @@ func applyRounding(q, r, div *big.Int, neg bool, mode RoundingMode) (*big.Int, e
 		// Exact result: every mode agrees, nothing to decide.
 		return q, nil
 	}
-
-	switch mode {
-	case RoundUnnecessary:
+	if mode == RoundUnnecessary {
 		return nil, ErrRoundingNecessary
-
-	case RoundDown:
-		return q, nil
-
-	case RoundUp:
+	}
+	half := new(big.Int).Lsh(r, 1).Cmp(div) // 2*r against div locates the halfway point
+	if roundsUp(mode, neg, q.Bit(0) == 1, half) {
 		return new(big.Int).Add(q, big.NewInt(1)), nil
+	}
+	return q, nil
+}
 
+// roundsUp is the single place that decides how each mode rounds. It reports
+// whether the magnitude of an inexact truncated quotient must be incremented:
+// neg is the sign of the result, odd whether the quotient is odd, and half is
+// -1, 0 or 1 if the discarded part is below, at or above one half. mode must
+// be valid and not RoundUnnecessary.
+func roundsUp(mode RoundingMode, neg, odd bool, half int) bool {
+	switch mode {
+	case RoundUp:
+		return true
+	case RoundDown:
+		return false
 	case RoundCeiling:
-		if !neg {
-			return new(big.Int).Add(q, big.NewInt(1)), nil
-		}
-		return q, nil
-
+		return !neg
 	case RoundFloor:
-		if neg {
-			return new(big.Int).Add(q, big.NewInt(1)), nil
-		}
-		return q, nil
-
-	case RoundHalfUp, RoundHalfDown, RoundHalfEven:
-		twiceR := new(big.Int).Lsh(r, 1) // 2*r, compared against div to locate the halfway point
-		cmp := twiceR.Cmp(div)
-		switch {
-		case cmp < 0: // remainder < half: always round down
-			return q, nil
-		case cmp > 0: // remainder > half: always round up
-			return new(big.Int).Add(q, big.NewInt(1)), nil
-		default: // remainder == half: mode-specific tie break
-			switch mode {
-			case RoundHalfUp:
-				return new(big.Int).Add(q, big.NewInt(1)), nil
-			case RoundHalfDown:
-				return q, nil
-			default: // RoundHalfEven
-				odd := new(big.Int).And(q, big.NewInt(1)).Sign() != 0
-				if odd {
-					return new(big.Int).Add(q, big.NewInt(1)), nil
-				}
-				return q, nil
-			}
-		}
-
-	default:
-		return nil, ErrRoundingNecessary
+		return neg
+	case RoundHalfUp:
+		return half >= 0
+	case RoundHalfDown:
+		return half > 0
+	default: // RoundHalfEven
+		return half > 0 || half == 0 && odd
 	}
 }

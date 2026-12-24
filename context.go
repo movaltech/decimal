@@ -39,10 +39,13 @@ var DefaultContext = Context{Precision: DefaultPrecision, Rounding: RoundHalfEve
 // Precision 3), the integer part is rounded too and re-padded with trailing
 // zeros to preserve magnitude (123456 -> 123000).
 func (c Context) Round(d Decimal) (Decimal, error) {
+	if !c.Rounding.Valid() {
+		return Decimal{}, ErrInvalidRoundingMode
+	}
 	if c.Precision == 0 {
 		return d, nil
 	}
-	digits := numDigits(d.coefficient())
+	digits := d.numDigits()
 	if digits <= int(c.Precision) {
 		return d, nil
 	}
@@ -73,37 +76,62 @@ func (c Context) Round(d Decimal) (Decimal, error) {
 
 	newScale := d.scale - extra
 	if newScale >= 0 {
-		return Decimal{coeff: q, scale: newScale}, nil
+		return fromBig(q, newScale), nil
 	}
 	// extra digits were dropped from the integer part itself: re-pad with
 	// zeros to restore magnitude, at scale 0 (scale can never be negative).
 	pad := exp10(-newScale)
-	return Decimal{coeff: new(big.Int).Mul(q, pad), scale: 0}, nil
+	return fromBig(new(big.Int).Mul(q, pad), 0), nil
 }
 
 // QuoContext divides d by e and rounds the result to c.Precision significant
 // digits using c.Rounding — the significant-digit counterpart to QuoScale's
 // fixed decimal places.
 //
-// Because most divisions do not terminate, the quotient is first computed
-// with generous guard digits and truncated, then rounded to the requested
-// precision, which is how arbitrary-precision decimal division avoids
-// running forever on an input like 1/3. A division cannot have unlimited
-// precision, so a Context with Precision 0 uses DefaultPrecision.
+// The result is correctly rounded: it is the exact quotient rounded once, for
+// every mode and any magnitude of d and e. A division cannot have unlimited
+// precision, so a Context with Precision 0 uses DefaultPrecision. It fails
+// with ErrScaleOutOfRange if holding that many significant digits would need
+// more than 1,000,000 digits after the decimal point.
 func (d Decimal) QuoContext(e Decimal, c Context) (Decimal, error) {
 	if e.IsZero() {
 		return Decimal{}, ErrDivisionByZero
+	}
+	if !c.Rounding.Valid() {
+		return Decimal{}, ErrInvalidRoundingMode
 	}
 	prec := c.Precision
 	if prec == 0 {
 		prec = DefaultPrecision
 	}
-	const guardDigits = 10
-	workingScale := maxInt32(d.scale, e.scale) + int32(prec) + guardDigits
-
-	intermediate, err := d.QuoScale(e, workingScale, RoundDown)
-	if err != nil {
-		return Decimal{}, err
+	if d.IsZero() {
+		return Decimal{}, nil
 	}
+
+	// |d/e| > 10^(mag-1), so at this scale the truncated quotient always has
+	// at least prec+1 digits, however small d/e is.
+	mag := int64(d.numDigits()) - int64(d.scale) -
+		(int64(e.numDigits()) - int64(e.scale))
+	scale := int64(prec) + 1 - mag
+	if scale < 0 {
+		scale = 0
+	}
+	if scale > maxParseDigits {
+		return Decimal{}, ErrScaleOutOfRange
+	}
+
+	q, r := new(big.Int), new(big.Int)
+	neg := d.quoRem(e, int32(scale), q, r, new(big.Int))
+	// No fixed number of guard digits can tell an exact value or tie from one
+	// with a non-zero digit further out. The remainder can: when it is
+	// non-zero, a last digit of 0 or 5 is bumped by one ("sticky digit"), so
+	// Round never mistakes the quotient for exact or for halfway.
+	if r.Sign() != 0 && new(big.Int).Rem(q, big.NewInt(5)).Sign() == 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	if neg {
+		q.Neg(q)
+	}
+	intermediate := fromBig(q, int32(scale))
 	return Context{Precision: prec, Rounding: c.Rounding}.Round(intermediate)
 }

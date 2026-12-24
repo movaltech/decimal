@@ -3,7 +3,8 @@
 // float64's binary rounding is unacceptable.
 //
 // A Decimal is represented as coeff * 10^-scale, where coeff is an
-// arbitrary-precision signed integer (*big.Int) and scale is the number of
+// arbitrary-precision signed integer (an int64 while it fits, a *big.Int
+// beyond that) and scale is the number of
 // digits to the right of the decimal point. float64 is never used internally
 // by any arithmetic path, so values such as 0.1 + 0.2 are exact.
 //
@@ -13,8 +14,13 @@
 package decimal
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"math/big"
+	"math/bits"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -23,27 +29,29 @@ import (
 // The zero value Decimal{} is a valid representation of 0 and is ready to
 // use without further initialization.
 //
-// Decimal must not be compared with == or used as a map/set key: it holds
-// an internal *big.Int, so two independently-constructed values that are
-// numerically equal (e.g. two calls to MustParse("1.50")) are almost never
-// == to each other, since struct equality compares that pointer, not the
-// referenced digits. Always use Equal or Cmp for numeric comparison; if you
-// need a comparable key, use d.String() as the key instead.
+// Decimal must not be compared with == or used as a map/set key: 1.5 and 1.50
+// are numerically equal but not ==, and a value too large for an int64 holds a
+// *big.Int, which == compares by pointer. Always use Equal or Cmp for numeric
+// comparison; if you need a comparable key, use d.TrimZeros().String().
 type Decimal struct {
-	coeff *big.Int // unscaled value, including sign; nil means 0
-	scale int32    // number of digits after the decimal point; always >= 0
+	// The unscaled value, including sign, is small if coeff is nil and coeff
+	// otherwise. Every constructor and operation uses small whenever the value
+	// fits, which avoids allocating for ordinary amounts. small is never
+	// math.MinInt64, so it can always be negated.
+	coeff *big.Int
+	small int64
+	scale int32 // number of digits after the decimal point; always >= 0
 }
 
-// coefficient returns the unscaled integer value, treating the nil
-// coefficient of the zero value as 0 without allocating when possible.
+// coefficient returns the unscaled integer value. The result may be shared
+// with d, so callers must not modify it.
 func (d Decimal) coefficient() *big.Int {
 	if d.coeff == nil {
-		return bigZero
+		return big.NewInt(d.small)
 	}
 	return d.coeff
 }
 
-var bigZero = big.NewInt(0)
 var bigTen = big.NewInt(10)
 
 // powersOf10 caches small powers of ten; exp10 falls back to big.Int.Exp for
@@ -80,38 +88,46 @@ func exp10(n int32) *big.Int {
 func Zero() Decimal { return Decimal{} }
 
 // New returns unscaled * 10^-scale, e.g. New(1050, 2) is the exact value
-// 10.50. scale must be >= 0.
+// 10.50. A negative scale is a positive power of ten: New(123, -2) is 12300,
+// stored at scale 0. New panics if scale is outside [-1,000,000, 1,000,000].
 func New(unscaled int64, scale int32) Decimal {
-	return Decimal{coeff: big.NewInt(unscaled), scale: normScale(scale)}
+	if scale >= 0 && scale <= maxParseDigits && unscaled != math.MinInt64 {
+		return Decimal{small: unscaled, scale: scale}
+	}
+	return newOwned(big.NewInt(unscaled), scale)
 }
 
 // NewFromBigInt returns coeff * 10^-scale, taking ownership of a copy of
-// coeff (the caller's big.Int is never mutated or retained).
+// coeff (the caller's big.Int is never mutated or retained). coeff must not be
+// nil, and scale follows the same rules as in New.
 func NewFromBigInt(coeff *big.Int, scale int32) Decimal {
-	return Decimal{coeff: new(big.Int).Set(coeff), scale: normScale(scale)}
+	return newOwned(new(big.Int).Set(coeff), scale)
 }
 
 // NewFromInt64 returns the exact integer value i, at scale 0.
 func NewFromInt64(i int64) Decimal { return New(i, 0) }
 
-// normScale clamps a negative scale to 0 — there is no meaningful positive
-// value a negative scale could represent, so nothing is lost by discarding
-// it — and panics if scale exceeds maxParseDigits. New, NewFromBigInt, and
-// NewFromMinorUnits have no error return, so an oversized scale can't be
-// reported the way Rescale/QuoScale report ErrScaleOutOfRange; left
-// unchecked, it would silently construct a value that later blows up as a
-// multi-gigabyte allocation the first time it's formatted or rescaled
-// (e.g. New(1, 2_000_000_000).String() would try to allocate a two-billion
-// character string). A scale that large is never a legitimate value — it is
-// always a caller bug — so this fails immediately and loudly instead.
-func normScale(scale int32) int32 {
+// newOwned returns coeff * 10^-scale, keeping (and possibly modifying) coeff.
+// A negative scale is folded into the coefficient, since a Decimal's scale is
+// never negative.
+//
+// It panics if the magnitude of scale exceeds maxParseDigits. New,
+// NewFromBigInt, and NewFromMinorUnits have no error return, so an oversized
+// scale can't be reported the way Rescale/QuoScale report ErrScaleOutOfRange;
+// left unchecked, it would force a multi-gigabyte allocation, either here or
+// the first time the value is formatted or rescaled (e.g.
+// New(1, 2_000_000_000).String() would try to allocate a two-billion character
+// string). A scale that large is never a legitimate value — it is always a
+// caller bug — so this fails immediately and loudly instead.
+func newOwned(coeff *big.Int, scale int32) Decimal {
+	if scale > maxParseDigits || scale < -maxParseDigits {
+		panic(fmt.Sprintf("decimal: scale %d is outside the supported range [-%d, %d]", scale, maxParseDigits, maxParseDigits))
+	}
 	if scale < 0 {
-		return 0
+		coeff.Mul(coeff, exp10(-scale))
+		scale = 0
 	}
-	if scale > maxParseDigits {
-		panic(fmt.Sprintf("decimal: scale %d exceeds maximum supported scale %d", scale, maxParseDigits))
-	}
-	return scale
+	return fromBig(coeff, scale)
 }
 
 // Parse converts a plain decimal literal such as "-12.340" or "3.1e4" into a
@@ -139,7 +155,7 @@ func Parse(s string) (Decimal, error) {
 
 	mantissa := s
 	exp := int64(0)
-	if i := strings.IndexAny(s, "eE"); i >= 0 {
+	if i := indexExponent(s); i >= 0 {
 		mantissa = s[:i]
 		expStr := s[i+1:]
 		if expStr == "" {
@@ -168,20 +184,20 @@ func Parse(s string) (Decimal, error) {
 		return Decimal{}, ErrInvalidSyntax
 	}
 
-	// digits is never empty here: the check above already rejects the only
-	// case (intPart and fracPart both empty) that could produce one.
-	digits := intPart + fracPart
+	// numDigits is never zero here: the check above already rejects the only
+	// case (intPart and fracPart both empty) that could produce it.
+	numDigits := int64(len(intPart)) + int64(len(fracPart))
 	scale := int64(len(fracPart)) - exp
+	padLen := int64(0)
 	if scale < 0 {
 		// Negative effective scale (e.g. "1e3") means trailing zeros:
-		// pad the coefficient instead, keeping scale at 0. Bounded so a
+		// grow the coefficient instead, keeping scale at 0. Bounded so a
 		// tiny input like "1e999999999" cannot force a multi-gigabyte
 		// allocation (and the CPU cost of parsing it) — see ErrExponentOutOfRange.
-		padLen := -scale
-		if padLen > maxParseDigits || int64(len(digits))+padLen > maxParseDigits {
+		padLen = -scale
+		if padLen > maxParseDigits || numDigits+padLen > maxParseDigits {
 			return Decimal{}, ErrExponentOutOfRange
 		}
-		digits += strings.Repeat("0", int(padLen))
 		scale = 0
 	}
 	// Bounds a large positive scale (e.g. from "1e-999999999") the same way
@@ -193,14 +209,30 @@ func Parse(s string) (Decimal, error) {
 		return Decimal{}, ErrExponentOutOfRange
 	}
 
+	if numDigits <= maxSmallExp {
+		v := parseSmall(parseSmall(0, intPart), fracPart)
+		if neg {
+			v = -v
+		}
+		if v, ok := shiftSmall(v, padLen); ok {
+			return Decimal{small: v, scale: int32(scale)}, nil
+		}
+	}
+
+	digits := intPart + fracPart
 	// digits is non-empty and, by construction, made up only of the ASCII
-	// digits isDigits validated above plus '0' padding, so SetString cannot
-	// fail here.
+	// digits isDigits validated above, so SetString cannot fail here.
 	coeff, _ := new(big.Int).SetString(digits, 10)
-	if neg && coeff.Sign() != 0 {
+	if padLen > 0 {
+		// Multiplying by a power of ten is far cheaper than appending zeros
+		// to digits and parsing them: for "1e999999" the latter turned 8
+		// bytes of untrusted input into over a second of CPU time.
+		coeff.Mul(coeff, exp10(int32(padLen)))
+	}
+	if neg {
 		coeff.Neg(coeff)
 	}
-	return Decimal{coeff: coeff, scale: int32(scale)}, nil
+	return fromBig(coeff, int32(scale)), nil
 }
 
 // MustParse is like Parse but panics on error. Intended for tests and
@@ -214,9 +246,28 @@ func MustParse(s string) Decimal {
 	return d
 }
 
+// indexExponent returns the index of the first 'e' or 'E' in s, or -1.
+func indexExponent(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == 'e' || s[i] == 'E' {
+			return i
+		}
+	}
+	return -1
+}
+
+// parseSmall appends the digits of s to v. The caller ensures that s is all
+// digits and that the result fits.
+func parseSmall(v int64, s string) int64 {
+	for i := 0; i < len(s); i++ {
+		v = v*10 + int64(s[i]-'0')
+	}
+	return v
+}
+
 func isDigits(s string) bool {
-	for _, c := range s {
-		if c < '0' || c > '9' {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}
@@ -258,24 +309,76 @@ func parseSignedInt(s string) (int64, error) {
 func (d Decimal) Scale() int32 { return d.scale }
 
 // Sign returns -1, 0, or 1 depending on the sign of d.
-func (d Decimal) Sign() int { return d.coefficient().Sign() }
+func (d Decimal) Sign() int {
+	if d.coeff == nil {
+		return cmp.Compare(d.small, 0)
+	}
+	return d.coeff.Sign()
+}
 
 // IsZero reports whether d is exactly zero (at any scale).
-func (d Decimal) IsZero() bool { return d.coefficient().Sign() == 0 }
+func (d Decimal) IsZero() bool { return d.Sign() == 0 }
 
 // Neg returns -d.
 func (d Decimal) Neg() Decimal {
-	return Decimal{coeff: new(big.Int).Neg(d.coefficient()), scale: d.scale}
+	if d.coeff == nil {
+		return Decimal{small: -d.small, scale: d.scale}
+	}
+	return fromBig(new(big.Int).Neg(d.coeff), d.scale)
 }
 
 // Abs returns |d|.
 func (d Decimal) Abs() Decimal {
-	return Decimal{coeff: new(big.Int).Abs(d.coefficient()), scale: d.scale}
+	if d.Sign() < 0 {
+		return d.Neg()
+	}
+	return d
+}
+
+// TrimZeros returns d without trailing zeros after the decimal point: 1.500
+// becomes 1.5, 2.00 becomes 2 and 0.00 becomes 0. The value never changes, and
+// zeros before the decimal point stay (100 is still 100).
+//
+// Numerically equal values have the same TrimZeros().String(), which makes it
+// a suitable map key.
+func (d Decimal) TrimZeros() Decimal {
+	if d.IsZero() {
+		return Decimal{}
+	}
+	if d.coeff == nil {
+		for d.scale > 0 && d.small%10 == 0 {
+			d.small /= 10
+			d.scale--
+		}
+		return d
+	}
+
+	// 10^n divides coeff only if 2^n does, which bounds the zeros to look for.
+	// Removing them in powers of two takes a logarithmic number of divisions,
+	// so a value with a million zeros stays cheap.
+	limit := min(uint(d.scale), d.coeff.TrailingZeroBits())
+	coeff, scale := d.coeff, d.scale
+	for n := 1 << bits.Len(limit) >> 1; n > 0; n >>= 1 {
+		if n > int(scale) {
+			continue
+		}
+		if q, r := new(big.Int).QuoRem(coeff, exp10(int32(n)), new(big.Int)); r.Sign() == 0 {
+			coeff, scale = q, scale-int32(n)
+		}
+	}
+	return fromBig(coeff, scale)
 }
 
 // Cmp compares d and e numerically (independent of their individual scales:
 // 1.50 and 1.5 compare equal) and returns -1, 0, or 1.
 func (d Decimal) Cmp(e Decimal) int {
+	if a, b, ok := alignSmall(d, e); ok {
+		return cmp.Compare(a, b)
+	}
+	// Different signs decide without aligning, which can be expensive.
+	if s, t := d.Sign(), e.Sign(); s != t {
+		return cmp.Compare(s, t)
+	}
 	scale := maxInt32(d.scale, e.scale)
 	a := d.rescaleUpTo(scale)
 	b := e.rescaleUpTo(scale)
@@ -317,53 +420,72 @@ func (d Decimal) rescaleUpTo(newScale int32) Decimal {
 	if newScale <= d.scale {
 		return d
 	}
+	if d.coeff == nil {
+		if v, ok := shiftSmall(d.small, int64(newScale)-int64(d.scale)); ok {
+			return Decimal{small: v, scale: newScale}
+		}
+	}
 	factor := exp10(newScale - d.scale)
-	return Decimal{coeff: new(big.Int).Mul(d.coefficient(), factor), scale: newScale}
+	return fromBig(new(big.Int).Mul(d.coefficient(), factor), newScale)
 }
 
 // String renders d in plain fixed-point notation, e.g. "-12.340". It never
 // uses scientific notation, so it round-trips through Parse exactly and is
-// safe to store as text (JSON, CSV, a VARCHAR column) without any loss.
+// safe to store as text (JSON, CSV, a VARCHAR column) without any loss. The
+// one exception is a value whose scale exceeds 1,000,000, which only repeated
+// Mul can produce and which Parse rejects.
 func (d Decimal) String() string {
-	coeff := d.coefficient()
-	neg := coeff.Sign() < 0
-	digits := new(big.Int).Abs(coeff).String()
+	var buf [48]byte // enough for most values, to allocate only the result
+	return string(d.appendText(buf[:0]))
+}
 
-	scale := int(d.scale)
-	if scale == 0 {
-		if neg {
-			return "-" + digits
-		}
-		return digits
+// appendText appends d.String() to b.
+func (d Decimal) appendText(b []byte) []byte {
+	var buf [20]byte
+	digits := buf[:0]
+	if d.coeff == nil {
+		digits = strconv.AppendUint(digits, absSmall(d.small), 10)
+	} else {
+		digits = new(big.Int).Abs(d.coeff).Append(digits, 10)
 	}
 
-	if len(digits) <= scale {
-		digits = strings.Repeat("0", scale-len(digits)+1) + digits
+	if d.Sign() < 0 {
+		b = append(b, '-')
 	}
-	intPart := digits[:len(digits)-scale]
-	fracPart := digits[len(digits)-scale:]
+	point := len(digits) - int(d.scale) // digits before the decimal point
+	if d.scale == 0 {
+		return append(b, digits...)
+	}
+	if point > 0 {
+		b = append(b, digits[:point]...)
+		b = append(b, '.')
+		return append(b, digits[point:]...)
+	}
+	b = slices.Grow(b, int(d.scale)+2)
+	b = append(b, '0', '.')
+	for ; point < 0; point++ {
+		b = append(b, '0')
+	}
+	return append(b, digits...)
+}
 
-	var b strings.Builder
-	if neg {
-		b.WriteByte('-')
+// numDigits returns the number of decimal digits in |d's coefficient|,
+// treating 0 as having 1 digit.
+func (d Decimal) numDigits() int {
+	if d.coeff != nil {
+		return numDigits(d.coeff)
 	}
-	b.WriteString(intPart)
-	b.WriteByte('.')
-	b.WriteString(fracPart)
-	return b.String()
+	n := 1
+	for v := d.small / 10; v != 0; v /= 10 {
+		n++
+	}
+	return n
 }
 
 // numDigits returns the number of decimal digits in |coeff|, treating 0 as
 // having 1 digit.
 func numDigits(coeff *big.Int) int {
-	if coeff.Sign() == 0 {
-		return 1
-	}
 	// big.Int has no direct digit-count API cheaper than formatting for
 	// arbitrary size; this is only called on rounding paths, not hot loops.
-	abs := coeff
-	if coeff.Sign() < 0 {
-		abs = new(big.Int).Abs(coeff)
-	}
-	return len(abs.Text(10))
+	return len(new(big.Int).Abs(coeff).Text(10))
 }
