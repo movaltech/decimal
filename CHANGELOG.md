@@ -5,6 +5,71 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-24
+
+**Check your code before upgrading** if it does any of the following:
+
+- calls `AllocateEven` on amounts that were not rounded first, for example
+  after `Mul`: it now returns an error instead of rounding;
+- passes a negative scale to `New`, `NewFromBigInt` or `NewFromMinorUnits`: the
+  result is different;
+- matches `ErrRoundingNecessary` to detect an invalid rounding mode.
+
+### Added
+- `Decimal.QuoRem`, the integer quotient and exact remainder of a division.
+- `Decimal.TrimZeros`, which removes trailing zeros after the decimal point
+  without changing the value.
+- `Money.Allocate`, which splits an amount in proportion to any weights with
+  shares that sum back exactly, and `ErrInvalidWeights`.
+- `NewMoneyStrict`, which fails with the new `ErrUnknownCurrency` for a code
+  that is not an active ISO 4217 currency, instead of assuming 2 digits.
+- `RoundingMode.Valid` and `ErrInvalidRoundingMode`.
+
+### Changed
+- Values whose unscaled digits fit in an int64 no longer use `math/big`, so
+  arithmetic, comparison and parsing of ordinary amounts do not allocate.
+  Results are identical, and larger values still have arbitrary precision. A
+  `Decimal` now takes 24 bytes instead of 16 on 64-bit platforms, but no longer
+  points to a separate allocation for those values.
+- `Money.AllocateEven` no longer rounds. If the amount has more decimals than
+  its currency, it fails with an error matching `ErrRoundingNecessary`; before,
+  splitting `1.005 USD` silently gave shares adding up to `1.00`, and
+  `0.00012345 BTC` gave `0.00`. Call `NewMoney` first to round explicitly.
+- `New`, `NewFromBigInt` and `NewFromMinorUnits` treat a negative scale as a
+  power of ten: `New(123, -2)` is `12300`. It used to be `123`. A scale below
+  -1,000,000 panics, like one above 1,000,000.
+- An invalid `RoundingMode` always fails with `ErrInvalidRoundingMode`. It used
+  to fail with `ErrRoundingNecessary`, and only if the result was inexact.
+- `Cmp` no longer aligns the operands when their signs differ.
+- `go.mod` now declares `go 1.21` instead of `go 1.26`. The code needs nothing
+  newer, and the test suite passes on Go 1.21.
+
+### Fixed
+- `QuoContext` now returns the correctly rounded quotient in every case. It
+  used a fixed number of guard digits after the decimal point, so:
+  - small quotients lost significant digits or became zero with no error:
+    `1/3e30` at precision 28 had only 8 significant digits, and `1/3e50` was
+    `0`, even with `RoundUnnecessary`;
+  - a quotient just above a tie could round as if it were the tie;
+  - a `Precision` close to the `uint32` maximum wrapped around and returned a
+    low-precision result. It now fails with `ErrScaleOutOfRange`.
+
+  A zero dividend now returns `0` at scale 0 instead of a long run of zeros.
+- `Parse` no longer spends over a second of CPU on a short input with a large
+  positive exponent such as `"1e999999"`, which was reachable from untrusted
+  input (JSON, `Scan`, `UnmarshalText`). Accepted inputs and results are
+  unchanged.
+- `Mul` now panics if the resulting scale overflows an int32. It used to wrap
+  around to a negative scale, giving a wrong value whose `String` panicked.
+- `UnmarshalJSON` now decodes JSON escapes in strings, so `"1\u0032.5"` is
+  read as `12.5` instead of being rejected.
+
+### Documentation
+- The suggested map key is now `d.TrimZeros().String()`. `d.String()` differs
+  for equal values with different scales, such as `1.5` and `1.50`.
+- `Money` no longer claims that `Amount` always has the currency's scale.
+- `Scan` and `UnmarshalJSON` document that NULL/null becomes 0.
+
 ## [1.2.0] - 2026-12-11
 
 ### Fixed
@@ -173,6 +238,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Full unit test suite, a property-based test checked against
   `math/big.Rat`, and fuzz targets for `Parse` and `Rescale`.
 
+[1.4.0]: https://github.com/movaltech/decimal/compare/v1.2.0...v1.4.0
 [1.2.0]: https://github.com/movaltech/decimal/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/movaltech/decimal/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/movaltech/decimal/compare/v1.0.0...v1.0.1

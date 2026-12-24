@@ -50,3 +50,21 @@ func ExampleLookupMinorDigits() {
 	// XAF 0 true
 	// USDD 0 false
 }
+
+func ExampleDecimal_QuoRem() {
+	quo, rem, _ := decimal.MustParse("7.5").QuoRem(decimal.NewFromInt64(2))
+	fmt.Println(quo, rem)
+	// Output: 3 1.5
+}
+
+func ExampleDecimal_TrimZeros() {
+	fmt.Println(decimal.MustParse("1.500").TrimZeros())
+	// Output: 1.5
+}
+
+func ExampleMoney_Allocate() {
+	fee, _ := decimal.ParseMoney("100.00", "USD", decimal.RoundHalfEven)
+	shares, _ := fee.Allocate(decimal.NewFromInt64(1), decimal.NewFromInt64(2), decimal.NewFromInt64(3))
+	fmt.Println(shares)
+	// Output: [16.67 USD 33.33 USD 50.00 USD]
+}

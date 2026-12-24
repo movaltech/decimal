@@ -2,7 +2,9 @@ package decimal
 
 import (
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // MarshalJSON encodes d as a quoted decimal string, e.g. "\"10.50\"".
@@ -14,16 +16,15 @@ import (
 // this package. A quoted string forces the receiver to consciously parse it
 // as a decimal.
 func (d Decimal) MarshalJSON() ([]byte, error) {
-	s := d.String()
-	buf := make([]byte, 0, len(s)+2)
-	buf = append(buf, '"')
-	buf = append(buf, s...)
-	buf = append(buf, '"')
-	return buf, nil
+	b := make([]byte, 0, 32)
+	b = append(b, '"')
+	b = d.appendText(b)
+	return append(b, '"'), nil
 }
 
 // UnmarshalJSON decodes a JSON string or bare JSON number into d, using
-// Parse in both cases so the value is never routed through float64. Bare
+// Parse in both cases so the value is never routed through float64. JSON
+// null decodes to 0; use a *Decimal field to tell null from zero. Bare
 // numbers are accepted for interoperability with producers that did not
 // follow this package's own MarshalJSON convention, but the safe wire
 // format remains a quoted string.
@@ -33,7 +34,14 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 	}
 	s := string(data)
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		s = s[1 : len(s)-1]
+		if strings.IndexByte(s, '\\') >= 0 {
+			// Rare: the string has JSON escapes, e.g. "1\u0032.5" for 12.5.
+			if err := json.Unmarshal(data, &s); err != nil {
+				return ErrInvalidSyntax
+			}
+		} else {
+			s = s[1 : len(s)-1]
+		}
 	}
 	if s == "null" {
 		*d = Decimal{}
@@ -54,7 +62,7 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 // encoding.TextMarshaler — YAML, TOML, and encoding/json's own map-key
 // encoding — so a Decimal stays exact in those paths too, not just JSON.
 func (d Decimal) MarshalText() ([]byte, error) {
-	return []byte(d.String()), nil
+	return d.appendText(nil), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler using Parse, the
@@ -87,6 +95,9 @@ func (d Decimal) Value() (driver.Value, error) {
 // imprecision float64 carries — Scan cannot recover digits the driver lost
 // upstream, which is one more reason to configure the column and driver to
 // avoid float in the first place.
+//
+// SQL NULL scans as 0. Use sql.Null[Decimal] (Go 1.22+) or a *Decimal
+// destination to tell NULL from zero.
 func (d *Decimal) Scan(src interface{}) error {
 	switch v := src.(type) {
 	case nil:

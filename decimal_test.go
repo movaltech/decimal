@@ -655,13 +655,13 @@ func TestMinorUnitsOverflowsInt64(t *testing.T) {
 	}
 }
 
-func TestNewWithNegativeScaleNormalizedToZero(t *testing.T) {
+func TestNewWithNegativeScale(t *testing.T) {
 	got := New(5, -3)
 	if got.Scale() != 0 {
 		t.Fatalf("Scale() = %d, want 0", got.Scale())
 	}
-	if got.String() != "5" {
-		t.Fatalf("got %s, want 5", got)
+	if got.String() != "5000" {
+		t.Fatalf("got %s, want 5000", got)
 	}
 }
 
@@ -826,11 +826,9 @@ func TestApplyRoundingHalfDownTie(t *testing.T) {
 	}
 }
 
-func TestApplyRoundingUnknownMode(t *testing.T) {
-	// An out-of-range RoundingMode value falls through to the same
-	// conservative behavior as RoundUnnecessary: refuse to guess.
+func TestQuoScaleUnknownMode(t *testing.T) {
 	_, err := MustParse("1").QuoScale(MustParse("3"), 2, RoundingMode(99))
-	if err != ErrRoundingNecessary {
-		t.Fatalf("got %v, want ErrRoundingNecessary", err)
+	if err != ErrInvalidRoundingMode {
+		t.Fatalf("got %v, want ErrInvalidRoundingMode", err)
 	}
 }

@@ -6,10 +6,9 @@ import (
 	"github.com/movaltech/decimal"
 )
 
-// These benchmarks exist because Decimal is backed by *big.Int, which
-// allocates on essentially every operation — a cost that is easy to overlook
-// given the type's 100%-covered, exact-arithmetic guarantees say nothing
-// about throughput. Run with: go test -bench=. -benchmem ./...
+// These benchmarks use ordinary amounts, which take the int64 fast paths and
+// should not allocate, except in String, for its result, and in Pow.
+// Run with: go test -bench=. -benchmem ./...
 
 func BenchmarkAdd(b *testing.B) {
 	x := decimal.MustParse("123456.789")
@@ -42,6 +41,15 @@ func BenchmarkParse(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = decimal.Parse("-123456.789012")
+	}
+}
+
+// Guards against Parse expanding a large exponent digit by digit, which made
+// this 8-byte input take over a second.
+func BenchmarkParseLargeExponent(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = decimal.Parse("1e999999")
 	}
 }
 

@@ -23,9 +23,9 @@ cannot represent most decimal fractions exactly and silently accumulates
 rounding error, or through a hand-rolled integer-cents scheme that has to be
 reinvented on every project.
 
-`decimal` fills that gap with a single, dependency-free type: a coefficient
-(`*big.Int`) and a scale, so every value is represented exactly, at whatever
-precision it needs, and every arithmetic operation states up front how
+`decimal` fills that gap with a single, dependency-free type: an integer
+coefficient of any size and a scale, so every value is represented exactly, at
+whatever precision it needs, and every arithmetic operation states up front how
 rounding — if any — is resolved. Nothing in this package ever routes a value
 through `float64`.
 
@@ -37,6 +37,9 @@ through `float64`.
   silent, implicit rounding anywhere in the API.
 - **Arbitrary precision.** Backed by `math/big`, so precision is bounded by
   memory, not by a fixed number of bits.
+- **Fast for ordinary amounts.** Values whose digits fit in an `int64` (18
+  digits, whatever the scale) are computed without `math/big` and without
+  allocating. Larger ones switch over by themselves, with identical results.
 - **A rounding mode that fails on purpose.** `RoundUnnecessary` returns an
   error instead of a number when an operation would actually need to round,
   so precision bugs surface immediately instead of silently drifting.
@@ -45,9 +48,10 @@ through `float64`.
   `Cmp`; `Mul` scales an amount by a plain quantity (a unit price times a
   line-item quantity), `Neg` and `IsZero` round out the set, and
   `AllocateEven` splits a total into shares that always sum back to the
-  original, distributing the leftover minor unit instead of dropping it.
-  `LookupMinorDigits` gives the exact ISO 4217 minor unit of every active
-  currency and reports unknown codes instead of guessing.
+  original, distributing the leftover minor unit instead of dropping it, and
+  `Allocate` does the same in proportion to any weights. `NewMoneyStrict`
+  rejects unknown currency codes, and `LookupMinorDigits` gives the exact
+  ISO 4217 minor unit of every active one.
 - **Exact exponentiation.** `Pow` raises a `Decimal` to a non-negative
   integer power by exponentiating the coefficient and scaling the exponent —
   never rounding — which is what makes `(1 + rate).Pow(periods)` a safe way
@@ -56,19 +60,22 @@ through `float64`.
   copy, compare, and share across goroutines.
 - **Safe serialization.** Implements `json.Marshaler`/`Unmarshaler`,
   `encoding.TextMarshaler`/`TextUnmarshaler`, and
-  `database/sql/driver.Valuer`/`Scanner` — none of them ever pass through
-  `float64`.
+  `database/sql/driver.Valuer`/`Scanner` — none of them convert through
+  `float64`. `Scan` does accept a `float64` if that is what the driver hands
+  over, but digits the driver already lost cannot be recovered.
 - **Hardened against oversized scale.** Every API that accepts a scale —
   `Parse`'s scientific-notation exponent, `Rescale`, `QuoScale`, `Pow`, and
   the raw constructors (`New`, `NewFromBigInt`, `NewFromMinorUnits`) — bounds
   it against the same limit, so a pathological or mistaken value (e.g. an
   exponent designed to blow up memory, or a typo'd scale meant to be `2`)
   fails immediately instead of allocating a multi-gigabyte result the first
-  time the value is formatted or rescaled.
+  time the value is formatted or rescaled. `Mul` stays exact, so its scale
+  can grow past that limit; it panics rather than overflow.
 - **Verified, not just tested.** 100% statement coverage, enforced in CI, and
-  clean under the race detector. A property-based test checks `QuoScale`
-  against `math/big.Rat` as an independent source of truth across thousands
-  of random cases. Five fuzz targets (`FuzzParse`, `FuzzRescale`,
+  clean under the race detector. Property-based tests check `QuoScale` and
+  `QuoContext` against `math/big.Rat` as an independent source of truth across
+  thousands of random cases, and every operation is run both with and without
+  the `int64` fast path to confirm that the results are the same. Five fuzz targets (`FuzzParse`, `FuzzRescale`,
   `FuzzQuoScale`, `FuzzPow`, `FuzzMoney`) cover every operation that takes
   untrusted text or an attacker-influenced scale/exponent, with a corpus of
   discovered cases committed under `testdata/fuzz/` so they run as regular
@@ -79,6 +86,8 @@ through `float64`.
 ```
 go get github.com/movaltech/decimal
 ```
+
+Requires Go 1.21 or later.
 
 ## Quick start
 
@@ -161,13 +170,22 @@ one.QuoContext(three, decimal.Context{Precision: 28, Rounding: decimal.RoundHalf
 one.QuoExact(three)                           // error: ErrInexact (1/3 never terminates)
 ```
 
+When you want the leftover instead of more decimals, `QuoRem(divisor)` returns
+the whole quotient and the exact remainder: `7.5` divided by `2` is `3` with
+remainder `1.5`.
+
+To drop trailing zeros without changing the value, use `TrimZeros`: `1.500`
+becomes `1.5`.
+
 ## Rounding modes
 
 `RoundHalfEven` (banker's rounding — the recommended default, since it does
 not bias a long-running sum up or down), `RoundHalfUp`, `RoundHalfDown`,
 `RoundUp`, `RoundDown`, `RoundCeiling`, `RoundFloor`, and
 `RoundUnnecessary`, which fails instead of rounding at all — use it wherever
-an inexact result should be treated as a bug, not a number.
+an inexact result should be treated as a bug, not a number. Any other
+`RoundingMode` value fails with `ErrInvalidRoundingMode`; `Valid` checks one
+that comes from configuration.
 
 ## Compound interest, exactly
 
@@ -198,15 +216,31 @@ shares, _ := usd.AllocateEven(3) // 33.34 / 33.33 / 33.33 — sums back to exact
 
 `AllocateEven` distributes the leftover minor unit instead of rounding each
 share independently, which is the classic bug that leaves split totals not
-summing back to the original amount.
+summing back to the original amount. Shares are whole minor units and the
+amount is never rounded for you: one with extra decimals (for example after
+`Mul`) fails with `ErrRoundingNecessary`. Call `NewMoney` first to round it with
+the mode you choose.
+
+`Allocate` splits in proportion to weights instead, for example a discount over
+invoice lines or a payment by percentages. The shares also sum back exactly:
+leftover units go to the shares that lost the most to truncation.
+
+```go
+fee, _ := decimal.ParseMoney("100.00", "USD", decimal.RoundHalfEven)
+parts, _ := fee.Allocate(decimal.NewFromInt64(1), decimal.NewFromInt64(2), decimal.NewFromInt64(3))
+// 16.67 / 33.33 / 50.00
+```
 
 `Money` takes the number of decimal places for a currency from
 `MinorDigitsFor`, which follows the official ISO 4217 list for every active
 currency (2 for `USD`, 0 for `JPY` and `XAF`, 3 for `BHD`, 4 for `CLF`). For
 a code that is not an active currency, such as a typo, it falls back to 2.
-To reject those codes instead, check them with `LookupMinorDigits` first:
+To reject those codes instead, use `NewMoneyStrict`, or check them with
+`LookupMinorDigits`:
 
 ```go
+_, err := decimal.NewMoneyStrict(amount, "USDD", decimal.RoundHalfEven) // ErrUnknownCurrency
+
 digits, ok := decimal.LookupMinorDigits("XAF") // 0, true
 digits, ok = decimal.LookupMinorDigits("USDD") // 0, false: not a currency
 ```
@@ -240,10 +274,10 @@ precision gap simply moves into the database — and
 `encoding.TextMarshaler`/`TextUnmarshaler`, which covers everything that
 isn't `encoding/json` (YAML, TOML, map keys).
 
-> **Note:** `Decimal` holds an internal `*big.Int`, so it must not be
-> compared with `==` or used directly as a map key — two independently
-> parsed equal values are not guaranteed to be `==`. Use `Equal`/`Cmp` for
-> comparisons, and `d.String()` if you need a comparable key.
+> **Note:** `Decimal` must not be compared with `==` or used directly as a map
+> key: `1.5` and `1.50` are equal but not `==`, and neither are two large
+> values parsed separately. Use `Equal`/`Cmp` for comparisons, and
+> `d.TrimZeros().String()` if you need a comparable key.
 
 ## What it deliberately does not do
 
@@ -265,11 +299,15 @@ isn't `encoding/json` (YAML, TOML, map keys).
 go test -race -cover ./...
 ```
 
-This includes a property-based test (`property_test.go`) that checks
-`QuoScale` against `math/big.Rat` — an independent mathematical ground truth
-— across thousands of random cases, on top of the classic hand-picked ones
-(`0.1 + 0.2`, `19.99 * 3`, splitting a total three ways, banker's-rounding
-ties, and so on).
+This includes property-based tests that check `QuoScale` (`property_test.go`)
+and `QuoContext` (`regression_test.go`) against `math/big.Rat` — an independent
+mathematical ground truth — across thousands of random cases, on top of the
+classic hand-picked ones (`0.1 + 0.2`, `19.99 * 3`, splitting a total three
+ways, banker's-rounding ties, and so on).
+
+`small_test.go` runs every operation twice, with the `int64` fast path and with
+`math/big` only, on values around each overflow limit, and requires identical
+results. It also fails if an operation on ordinary amounts starts allocating.
 
 `fuzz_test.go` targets every operation that takes untrusted text or a
 caller-supplied scale/exponent: `FuzzParse` and `FuzzRescale` (the original
@@ -295,8 +333,7 @@ Full API reference: [pkg.go.dev/github.com/movaltech/decimal](https://pkg.go.dev
 ## Why this exists
 
 This package was born out of a gap, not a preference: Go's standard library
-has no fixed-point decimal type, and the third-party options in the
-ecosystem don't agree on an API or on how rounding should behave by default.
+has no fixed-point decimal type.
 Anyone building a payments system, a ledger, or anything that bills a real
 person ends up solving the same problem — exact representation, explicit
 rounding, safe serialization — from scratch, or trusting `float64` and

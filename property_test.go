@@ -69,7 +69,7 @@ func exactHalfEven(t *testing.T, aUnscaled int64, aScale int32, bUnscaled int64,
 	if neg {
 		quo.Neg(quo)
 	}
-	return Decimal{coeff: quo, scale: scale}
+	return NewFromBigInt(quo, scale)
 }
 
 func pow10Rat(n int32) *big.Int {

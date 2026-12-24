@@ -18,9 +18,14 @@ var (
 
 	// ErrRoundingNecessary is returned when RoundUnnecessary is the active
 	// rounding mode but the exact result cannot be represented at the
-	// requested scale/precision. It forces the caller to notice precision
+	// requested scale/precision, and by Allocate and AllocateEven when the amount is not a
+	// whole number of minor units. It forces the caller to notice precision
 	// loss instead of silently truncating a monetary value.
 	ErrRoundingNecessary = errors.New("decimal: rounding necessary but RoundUnnecessary mode is set")
+
+	// ErrInvalidRoundingMode is returned when a RoundingMode argument is not
+	// one of the named constants, even if the operation would be exact.
+	ErrInvalidRoundingMode = errors.New("decimal: invalid rounding mode")
 
 	// ErrScaleOutOfRange is returned when a scale outside [0, maxParseDigits]
 	// is supplied to an API that requires an in-range scale. The upper bound
@@ -41,4 +46,12 @@ var (
 	// ErrCurrencyMismatch is returned by Money operations that combine two
 	// amounts denominated in different currencies.
 	ErrCurrencyMismatch = errors.New("decimal: currency mismatch")
+
+	// ErrInvalidWeights is returned by Money.Allocate when there are no
+	// weights, one is negative, or they are all zero.
+	ErrInvalidWeights = errors.New("decimal: weights must be non-negative and not all zero")
+
+	// ErrUnknownCurrency is returned by NewMoneyStrict when the code is not an
+	// active ISO 4217 currency with a minor unit.
+	ErrUnknownCurrency = errors.New("decimal: unknown currency")
 )
